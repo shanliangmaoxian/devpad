@@ -10,6 +10,7 @@ pub mod ssh_store;
 pub mod terminal;
 pub mod textcodec;
 pub mod todo;
+pub mod transfer;
 pub mod workspace;
 
 pub use error::{Error, Result};

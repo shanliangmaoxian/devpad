@@ -143,6 +143,37 @@ export interface TodoStore {
   todos: TodoItem[];
 }
 
+export interface AppInfo {
+  version: string;
+  dataDir: string;
+}
+
+export interface ExportOutcome {
+  path: string;
+  todos: number;
+  connections: number;
+}
+
+export type ImportMode = "merge" | "replace";
+
+export interface ImportSummary {
+  mode: ImportMode;
+  groupsAdded: number;
+  groupsSkipped: number;
+  todosAdded: number;
+  todosSkipped: number;
+  sshGroupsAdded: number;
+  sshGroupsSkipped: number;
+  connectionsAdded: number;
+  connectionsSkipped: number;
+}
+
+export interface ImportOutcome {
+  summary: ImportSummary;
+  preferences: Record<string, string>;
+  backupDir: string | null;
+}
+
 export const api = {
   defaultWorkspaceDir: () => invoke<PickedDir>("default_workspace_dir"),
   browseDir: (params: { pathKey?: string; typedPath?: string; includeFiles?: boolean }) =>
@@ -192,6 +223,11 @@ export const api = {
   todoRestoreTodos: (todos: TodoItem[]) => invoke<TodoStore>("todo_restore_todos", { todos }),
   todoRestoreGroup: (group: TodoGroup, todos: TodoItem[]) =>
     invoke<TodoStore>("todo_restore_group", { group, todos }),
+  appInfo: () => invoke<AppInfo>("app_info"),
+  exportData: (dirKey: string, fileName: string, preferences: Record<string, string>) =>
+    invoke<ExportOutcome>("export_data", { dirKey, fileName, preferences }),
+  importData: (fileKey: string, mode: ImportMode) =>
+    invoke<ImportOutcome>("import_data", { fileKey, mode }),
   terminalOpenLocal: (cols: number, rows: number, onOutput: Channel<TerminalMessage>) =>
     invoke<number>("terminal_open_local", { cols, rows, onOutput }),
   terminalOpenSsh: (opts: SshOptions, cols: number, rows: number, onOutput: Channel<TerminalMessage>) =>

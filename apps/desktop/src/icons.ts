@@ -62,6 +62,9 @@ export const icons: Record<string, string> = {
     `<path d="M12 4v12"/><path d="m7 11 5 5 5-5"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/>`,
   ),
   "arrow-left": svg(`<path d="M19 12H5"/><path d="m12 19-7-7 7-7"/>`),
+  database: svg(
+    `<ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v6c0 1.66 3.58 3 8 3s8-1.34 8-3V5"/><path d="M4 11v6c0 1.66 3.58 3 8 3s8-1.34 8-3v-6"/>`,
+  ),
 };
 
 /** 把页面里带 data-icon 属性的占位元素替换成对应的 SVG。 */

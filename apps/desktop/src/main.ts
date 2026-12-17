@@ -3,6 +3,7 @@ import "highlight.js/styles/github-dark.css";
 import "./style.css";
 
 import { api, type FileEntry, type SearchHit } from "./api";
+import { openDataModal } from "./data";
 import { askText, confirmAction } from "./dialog";
 import { createEditor } from "./editor";
 import { hydrateIcons, icons } from "./icons";
@@ -27,6 +28,7 @@ const ui = {
   featureSsh: el("feature-ssh"),
   btnOpen: el<HTMLButtonElement>("btn-open"),
   wsName: el("ws-name"),
+  btnData: el<HTMLButtonElement>("btn-data"),
   dirtyDot: el("dirty-dot"),
   btnSave: el<HTMLButtonElement>("btn-save"),
   tabName: el("tab-name"),
@@ -772,6 +774,14 @@ document.querySelectorAll<HTMLButtonElement>(".rail-item").forEach((btn) => {
 });
 ui.btnNewGroup.addEventListener("click", () => void ssh.createGroup());
 ui.btnNewConn.addEventListener("click", () => void ssh.createConnection());
+ui.btnData.addEventListener("click", () => {
+  openDataModal({
+    toast,
+    onImported: async () => {
+      await Promise.all([ssh.init(), todos.init()]);
+    },
+  });
+});
 
 window.addEventListener("keydown", (ev) => {
   if (feature === "notes" && (ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === "s") {
@@ -804,4 +814,15 @@ try {
   setSftpOpen(localStorage.getItem(SFTP_OPEN_KEY) === "1");
 } catch {
   setSftpOpen(false);
+}
+
+// 导入数据后页面会刷新一次，用会话存储把导入结果提示带过来
+try {
+  const notice = sessionStorage.getItem("devpad.importNotice");
+  if (notice) {
+    sessionStorage.removeItem("devpad.importNotice");
+    toast(notice);
+  }
+} catch {
+  // 忽略会话存储失败
 }

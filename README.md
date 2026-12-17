@@ -44,10 +44,18 @@
   - 实现上调用系统 `sftp -b -` 批处理（复用 SSH 主机 / 用户名校验与 `SSH_ASKPASS` 自动填密码，未保存密码时加 `BatchMode=yes` 避免挂起），路径参数转义并拒绝换行等控制字符以防批处理注入。
 - **应用内对话框**：新建 / 重命名 / 编辑连接 / 删除确认全部使用自绘对话框，不依赖 WebView 的 `prompt` / `confirm`。
 
+### 数据与版本
+
+顶栏的“数据”按钮打开“数据与版本”弹窗：
+
+- 显示当前应用版本与数据目录（`todos.json`、`ssh.json`、`secrets.json` / `secrets.key` 及备份都保存在这里；笔记是工作区文件夹里的普通文件，不在此列）。
+- **导出数据**：选择任意文件夹，生成 `devpad-backup-YYYYMMDD-HHmmss.json`，包含全部待办（分组、子任务、完整时间流、截止日期）、SSH 分组与连接配置，以及界面偏好（功能页、待办筛选 / 统计口径 / 折叠状态等）。**不包含 SSH 密码与工作区笔记文件。**
+- **导入数据**：选择之前导出的备份文件，可选“合并”或“覆盖”。导入前会自动把当前的 `todos.json` / `ssh.json` 复制到数据目录下的 `backups/import-<时间戳>/`，需要回滚时直接取回即可。合并按 ID 去重、只追加新条目，重复导入同一份备份不会产生重复数据；覆盖用备份完全替换待办与 SSH 配置。备份中的界面偏好会一并恢复并自动刷新界面。SSH 密码不随备份迁移，导入后需要重新保存（ID 相同的连接若本机已有密码仍可继续使用）。
+
 ## 目录结构
 
 ```
-Cargo.toml                     # Cargo workspace
+Cargo.toml                     # Cargo workspace（版本号唯一来源）
 crates/core/                   # devpad-core：无 GUI 依赖的核心逻辑
   src/markdown.rs              #   Markdown 渲染、TOC、纯文本、标题/标签提取
   src/workspace.rs             #   工作区路径沙箱与文件操作（基于路径键）
@@ -57,6 +65,7 @@ crates/core/                   # devpad-core：无 GUI 依赖的核心逻辑
   src/ssh_store.rs             #   SSH 分组/连接模型、校验与原子读写
   src/ssh_secrets.rs           #   SSH 服务器密码本地加密存储（AES-256-GCM，secrets.json + secrets.key）
   src/todo.rs                  #   待办分组、待办与完整时间流模型、校验与原子读写
+  src/transfer.rs              #   全局导入导出：备份格式、校验、合并 / 覆盖
   src/sftp.rs                  #   远程文件浏览 / 上传 / 下载（调用系统 sftp 批处理）
   src/terminal.rs              #   PTY 终端会话、SSH 参数构造
   src/error.rs
@@ -69,11 +78,18 @@ apps/desktop/
     terminal.ts                #   xterm.js 标签页与 Channel
     sftp.ts                    #   SSH 远程文件面板（SFTP 上传 / 下载）
     filepicker.ts              #   本地文件 / 文件夹选择弹窗
+    data.ts                    #   数据与版本弹窗（全局导入导出）
     ssh.ts                     #   SSH 分组与连接面板
     todo.ts                    #   待办分组、列表、详情与时间流面板
     dialog.ts                  #   应用内输入 / 表单 / 确认对话框
     icons.ts                   #   内联 SVG 图标
     main.ts                    #   功能切换、笔记功能与工作区逻辑
+scripts/
+  bump-version.mjs             # 统一升级版本号脚本
+.github/workflows/
+  ci.yml                       # 推送 / PR：格式检查、Clippy、测试、前端构建
+  release.yml                  # 推送 v* 标签：构建各平台安装包并创建 Release 草稿
+CHANGELOG.md                   # 版本变更记录
 ```
 
 ## 开发与运行
@@ -101,6 +117,37 @@ cargo test -p devpad-core
 cargo clippy --workspace
 ```
 
+## 版本与发布
+
+版本号遵循语义化版本 `MAJOR.MINOR.PATCH`，**唯一事实来源是根目录 `Cargo.toml` 的 `[workspace.package].version`**：
+
+- `apps/desktop/src-tauri/Cargo.toml` 通过 `version.workspace = true` 继承；
+- `apps/desktop/src-tauri/tauri.conf.json` 不再写 `version`，Tauri 会回退使用 Cargo.toml 的版本（安装包版本、窗口版本都来自这里）；
+- `apps/desktop/package.json`、`package-lock.json` 与 `Cargo.lock` 由脚本同步。
+
+发版流程：
+
+```bash
+# 1. 升级版本号（patch / minor / major，或直接指定 x.y.z）
+node scripts/bump-version.mjs minor
+
+# 2. 在 CHANGELOG.md 顶部补充本次变更，然后提交
+git add -A && git commit -m "chore(release): v0.2.0"
+
+# 3. 打标签并推送，触发 release workflow
+git tag v0.2.0
+git push && git push --tags
+```
+
+推送 `v*` 标签后，`.github/workflows/release.yml` 会在 macOS（Apple Silicon / Intel）、Ubuntu、Windows 上并行构建安装包，并通过 `tauri-action` 创建 **Release 草稿**（附自动生成的发布说明），确认无误后手动发布即可。普通推送与 PR 由 `ci.yml` 执行 `cargo fmt --check`、`cargo clippy -D warnings`、`cargo test --workspace` 与前端构建。
+
+首次推送到 GitHub：
+
+```bash
+git remote add origin git@github.com:<你的账号>/devpad.git
+git push -u origin main
+```
+
 ## 安全与实现说明
 
 - **路径沙箱**：`Workspace::resolve` 拒绝绝对路径与 `..`，对不存在的路径先校验最近已存在祖先的真实路径，防止通过符号链接写到工作区外。
@@ -110,6 +157,7 @@ cargo clippy --workspace
 - **原子写入**：保存时先写同目录临时文件再 `rename`，避免崩溃留下半截文件。
 - **SSH 密码存储**：密码用 AES-256-GCM 加密后写入 `secrets.json`（每次保存随机 nonce，带版本 AAD），密钥为随机生成的 `secrets.key`，两个文件权限均为 `0600`。这能避免明文落盘、误传 `secrets.json` 或备份同步时直接泄露密码；但密钥与密文在同一台机器上，**无法防住以当前用户身份运行的恶意进程**。如需更强保护，见 `TODO.md` 中“SSH 密码改用系统钥匙串”的待办。
 - **目录选择**：没有引入 `tauri-plugin-dialog`（其 2.9 要求 rustc 1.94，2.8 与 tauri 2.13 在 Linux 的 `gtk-sys` 版本上冲突），改为应用内目录浏览器，仅通过两个 Rust 命令列目录。
+- **导入导出**：备份文件带格式标识与格式版本，导入时校验待办 / SSH 数据完整性与偏好键前缀，限制大小不超过 20 MB；不导出 SSH 密码（`secrets.json` / `secrets.key` 仅存本机），导出文件名只允许纯文件名且必须以 `.json` 结尾；导入前自动备份当前数据到 `backups/`。
 
 ## 已知限制 / 后续可做
 
@@ -118,6 +166,7 @@ cargo clippy --workspace
 - SSH 分组与连接的排序暂按创建顺序，尚未支持拖拽排序或搜索过滤。
 - 远程文件（SFTP）目前只支持单文件上传 / 下载，暂不支持文件夹递归传输、断点续传与传输进度百分比；符号链接目录会按普通文件处理。
 - 待办暂不支持拖拽排序、自定义分组顺序、到期系统提醒与跨工作区同步（数据保存在应用配置目录，所有工作区共用一份）；截止日期目前只有列表 / 统计提示，不会主动弹通知。
+- 导入导出不包含 SSH 密码（密码以本机密钥加密，不随备份迁移），导入后需要重新保存；暂不支持自动更新（后续可接入 Tauri updater 并复用 GitHub Release 产物）。
 - 尚未加入编辑器内图片粘贴、导出 PDF、Git 面板等。
 
 更多待办见 [TODO.md](./TODO.md)。

@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -13,6 +13,7 @@ use devpad_core::ssh_secrets::SecretStore;
 use devpad_core::ssh_store::SshStore;
 use devpad_core::terminal::{Terminal, TerminalEvent, TerminalSpec};
 use devpad_core::todo::{self, Todo, TodoGroup, TodoStore};
+use devpad_core::transfer::{ExportBundle, ImportMode, ImportSummary};
 use devpad_core::workspace::{FileEntry, MoveResult, TextFile, Workspace};
 use serde::{Deserialize, Serialize};
 use tauri::ipc::Channel;
@@ -802,6 +803,171 @@ fn todo_restore_group(
     mutate_todo_store(&app, &state, |store| store.restore_group(group, todos))
 }
 
+// ---------- 数据与版本：应用信息、全局导入导出 ----------
+
+/// 单个备份文件的大小上限，避免误选大文件导致内存占用过高。
+const MAX_IMPORT_BYTES: u64 = 20 * 1024 * 1024;
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AppInfo {
+    version: String,
+    data_dir: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ExportOutcome {
+    path: String,
+    todos: usize,
+    connections: usize,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ImportOutcome {
+    summary: ImportSummary,
+    preferences: BTreeMap<String, String>,
+    /// 导入前自动备份的目录（当前没有数据文件时为 None）
+    backup_dir: Option<String>,
+}
+
+fn app_data_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    app.path()
+        .app_config_dir()
+        .map_err(|e| format!("无法定位应用配置目录: {e}"))
+}
+
+/// 应用版本与数据目录，用于“数据与版本”弹窗展示。
+#[tauri::command]
+fn app_info(app: tauri::AppHandle) -> Result<AppInfo, String> {
+    let dir = app_data_dir(&app)?;
+    Ok(AppInfo {
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        data_dir: display_abs(&dir),
+    })
+}
+
+/// 校验前端传来的导出文件名：只允许纯文件名，禁止路径分隔符与隐藏文件。
+fn validate_export_file_name(name: &str) -> Result<String, String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 120
+        || trimmed.starts_with('.')
+        || !trimmed.ends_with(".json")
+        || trimmed.contains(['/', '\\', '\0'])
+    {
+        return Err("导出文件名不合法".to_string());
+    }
+    Ok(trimmed.to_string())
+}
+
+/// 把待办、SSH 连接配置与界面偏好导出为备份文件，写入用户选择的文件夹。
+#[tauri::command]
+fn export_data(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    dir_key: String,
+    file_name: String,
+    preferences: BTreeMap<String, String>,
+) -> Result<ExportOutcome, String> {
+    let dir = pathkey::decode(&dir_key).map_err(|e| e.to_string())?;
+    let dir = dir
+        .canonicalize()
+        .map_err(|e| format!("无法打开导出目录 {}: {e}", display_abs(&dir)))?;
+    if !dir.is_dir() {
+        return Err(format!("导出位置不是文件夹：{}", display_abs(&dir)));
+    }
+    let file_name = validate_export_file_name(&file_name)?;
+    // 只保留应用自己的偏好键，并限制长度
+    let preferences: BTreeMap<String, String> = preferences
+        .into_iter()
+        .filter(|(k, v)| k.starts_with("devpad.") && k.len() <= 80 && v.len() <= 4096)
+        .collect();
+
+    let todo_file = todo_path(&app)?;
+    let ssh_file = ssh_store_path(&app)?;
+    let todos = {
+        let _guard = lock(&state.todo_lock)?;
+        TodoStore::load_or_init(&todo_file).map_err(|e| e.to_string())?
+    };
+    let ssh = SshStore::load(&ssh_file).map_err(|e| e.to_string())?;
+    let bundle = ExportBundle::new(
+        env!("CARGO_PKG_VERSION"),
+        todo::now_ms(),
+        todos,
+        ssh,
+        preferences,
+    );
+    let json = bundle.to_json().map_err(|e| e.to_string())?;
+    let path = dir.join(&file_name);
+    std::fs::write(&path, json).map_err(|e| format!("写入备份文件失败: {e}"))?;
+    Ok(ExportOutcome {
+        path: display_abs(&path),
+        todos: bundle.todos.todos.len(),
+        connections: bundle.ssh.connections.len(),
+    })
+}
+
+/// 从备份文件导入数据；导入前先把当前 `todos.json` / `ssh.json` 复制到配置目录下的
+/// `backups/import-<时间戳>/`，导入失败或需要回滚时可直接取回。
+#[tauri::command]
+fn import_data(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    file_key: String,
+    mode: ImportMode,
+) -> Result<ImportOutcome, String> {
+    let file = pathkey::decode(&file_key).map_err(|e| e.to_string())?;
+    let meta = std::fs::metadata(&file)
+        .map_err(|e| format!("无法读取备份文件 {}: {e}", display_abs(&file)))?;
+    if !meta.is_file() {
+        return Err(format!("所选路径不是文件：{}", display_abs(&file)));
+    }
+    if meta.len() > MAX_IMPORT_BYTES {
+        return Err("备份文件过大（超过 20 MB），已取消导入".to_string());
+    }
+    let text = std::fs::read_to_string(&file).map_err(|e| format!("读取备份文件失败: {e}"))?;
+    let bundle = ExportBundle::parse(&text).map_err(|e| e.to_string())?;
+
+    let todo_file = todo_path(&app)?;
+    let ssh_file = ssh_store_path(&app)?;
+    let _guard = lock(&state.todo_lock)?;
+
+    // 先备份当前数据（不复制 secrets：密码不在导入导出范围内）
+    let backup = app_data_dir(&app)?
+        .join("backups")
+        .join(format!("import-{}", todo::now_ms()));
+    std::fs::create_dir_all(&backup).map_err(|e| format!("创建备份目录失败: {e}"))?;
+    let mut backed_up = false;
+    for (src, name) in [(&todo_file, "todos.json"), (&ssh_file, "ssh.json")] {
+        if src.exists() {
+            std::fs::copy(src, backup.join(name)).map_err(|e| format!("备份当前数据失败: {e}"))?;
+            backed_up = true;
+        }
+    }
+    let backup_dir = if backed_up {
+        Some(display_abs(&backup))
+    } else {
+        let _ = std::fs::remove_dir(&backup);
+        None
+    };
+
+    let mut todos = TodoStore::load_or_init(&todo_file).map_err(|e| e.to_string())?;
+    let mut ssh = SshStore::load(&ssh_file).map_err(|e| e.to_string())?;
+    let summary = bundle
+        .apply(&mut todos, &mut ssh, mode)
+        .map_err(|e| e.to_string())?;
+    todos.save(&todo_file).map_err(|e| e.to_string())?;
+    ssh.save(&ssh_file).map_err(|e| e.to_string())?;
+
+    Ok(ImportOutcome {
+        summary,
+        preferences: bundle.preferences,
+        backup_dir,
+    })
+}
+
 /// 被 ssh 作为 `SSH_ASKPASS` 程序调用时的入口。
 ///
 /// 启动带已保存密码的 SSH 会话时，会向 ssh 注入 `SSH_ASKPASS=<本程序>`、
@@ -892,6 +1058,9 @@ pub fn run() {
             todo_delete_todo,
             todo_restore_todos,
             todo_restore_group,
+            app_info,
+            export_data,
+            import_data,
         ])
         .run(tauri::generate_context!())
         .expect("DevPad 启动失败");
@@ -900,6 +1069,26 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn export_file_name_is_restricted_to_plain_json() {
+        assert_eq!(
+            validate_export_file_name(" devpad-backup.json ").unwrap(),
+            "devpad-backup.json"
+        );
+        for bad in [
+            "",
+            ".json",
+            "../x.json",
+            "a/b.json",
+            "a\\b.json",
+            "x.txt",
+            "x.json\0",
+        ] {
+            assert!(validate_export_file_name(bad).is_err(), "应拒绝 {bad:?}");
+        }
+        assert!(validate_export_file_name(&"a".repeat(121)).is_err());
+    }
 
     #[test]
     fn browse_entry_serializes_camel_case() {
