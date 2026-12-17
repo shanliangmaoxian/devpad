@@ -48,10 +48,31 @@ interface ClipboardState {
   sourceDirKey: string;
 }
 
+/** 单个标签页的浏览状态（目录、历史、选中与搜索互不影响）。 */
+interface FileTab {
+  id: number;
+  key: string;
+  display: string;
+  listing: FsListing | null;
+  history: { key: string; display: string }[];
+  historyIndex: number;
+  selected: Set<string>;
+  lastSelectedIndex: number;
+  searchHits: FsHit[] | null;
+  searchQuery: string;
+  searchSeq: number;
+  loadSeq: number;
+  scrollTop: number;
+  /** 其他标签页里的操作可能改变了该目录内容，下次激活时静默刷新 */
+  stale: boolean;
+}
+
 const LAST_DIR_KEY = "devpad.files.lastDir";
+const TABS_KEY = "devpad.files.tabs";
 const HIDDEN_KEY = "devpad.files.hidden";
 const SORT_KEY = "devpad.files.sort";
 const FAVORITES_KEY = "devpad.files.favorites";
+const MAX_TABS = 16;
 
 const LOC_ICONS: Record<string, string> = {
   home: "home",
@@ -200,6 +221,7 @@ function lastSegment(display: string): string {
 export class FilePanel {
   private readonly root: HTMLElement;
   private readonly locationsEl: HTMLElement;
+  private readonly tabsEl: HTMLElement;
   private readonly pathEl: HTMLElement;
   private readonly pathInput: HTMLInputElement;
   private readonly searchInput: HTMLInputElement;
@@ -216,20 +238,15 @@ export class FilePanel {
   private readonly btnNewFile: HTMLButtonElement;
   private readonly btnRefresh: HTMLButtonElement;
   private readonly btnAddFav: HTMLButtonElement;
+  private readonly btnNewTab: HTMLButtonElement;
 
-  private listing: FsListing | null = null;
+  private tabs: FileTab[] = [];
+  private activeTabId = 0;
+  private nextTabId = 0;
   private locations: FsLocation[] = [];
   private favorites: Favorite[] = [];
-  private history: { key: string; display: string }[] = [];
-  private historyIndex = -1;
-  private selected = new Set<string>();
-  private lastSelectedIndex = -1;
   private clipboard: ClipboardState | null = null;
-  private searchHits: FsHit[] | null = null;
-  private searchQuery = "";
   private searchTimer: number | undefined;
-  private searchSeq = 0;
-  private loadSeq = 0;
   private previewSeq = 0;
   private includeHidden = false;
   private sortKey: SortKey = "name";
@@ -238,6 +255,69 @@ export class FilePanel {
   private menuEl: HTMLElement | null = null;
   private menuCleanup: (() => void) | null = null;
   private initPromise: Promise<void> | null = null;
+
+  // 当前标签页状态的快捷访问（读写都落到活动标签上）
+  private get activeTab(): FileTab {
+    const tab = this.tabs.find((t) => t.id === this.activeTabId);
+    if (!tab) throw new Error("没有活动的文件标签页");
+    return tab;
+  }
+
+  private get listing(): FsListing | null {
+    return this.tabs.find((t) => t.id === this.activeTabId)?.listing ?? null;
+  }
+
+  private get history(): { key: string; display: string }[] {
+    return this.activeTab.history;
+  }
+
+  private set history(value: { key: string; display: string }[]) {
+    this.activeTab.history = value;
+  }
+
+  private get historyIndex(): number {
+    return this.activeTab.historyIndex;
+  }
+
+  private set historyIndex(value: number) {
+    this.activeTab.historyIndex = value;
+  }
+
+  private get selected(): Set<string> {
+    return this.activeTab.selected;
+  }
+
+  private get lastSelectedIndex(): number {
+    return this.activeTab.lastSelectedIndex;
+  }
+
+  private set lastSelectedIndex(value: number) {
+    this.activeTab.lastSelectedIndex = value;
+  }
+
+  private get searchHits(): FsHit[] | null {
+    return this.activeTab.searchHits;
+  }
+
+  private set searchHits(value: FsHit[] | null) {
+    this.activeTab.searchHits = value;
+  }
+
+  private get searchQuery(): string {
+    return this.activeTab.searchQuery;
+  }
+
+  private set searchQuery(value: string) {
+    this.activeTab.searchQuery = value;
+  }
+
+  private get searchSeq(): number {
+    return this.activeTab.searchSeq;
+  }
+
+  private set searchSeq(value: number) {
+    this.activeTab.searchSeq = value;
+  }
 
   constructor(
     root: HTMLElement,
@@ -250,6 +330,7 @@ export class FilePanel {
       return node;
     };
     this.locationsEl = get("files-locations");
+    this.tabsEl = get("files-tabs");
     this.pathEl = get("files-path");
     this.pathInput = get<HTMLInputElement>("files-path-input");
     this.searchInput = get<HTMLInputElement>("files-search");
@@ -266,6 +347,7 @@ export class FilePanel {
     this.btnNewFile = get<HTMLButtonElement>("btn-files-new-file");
     this.btnRefresh = get<HTMLButtonElement>("btn-files-refresh");
     this.btnAddFav = get<HTMLButtonElement>("btn-files-add-fav");
+    this.btnNewTab = get<HTMLButtonElement>("btn-files-new-tab");
 
     hydrateIcons(root);
     this.restorePrefs();
@@ -293,14 +375,112 @@ export class FilePanel {
     this.listEl.focus({ preventScroll: true });
   }
 
+  private makeTab(key: string, display: string): FileTab {
+    return {
+      id: ++this.nextTabId,
+      key,
+      display,
+      listing: null,
+      history: [],
+      historyIndex: -1,
+      selected: new Set(),
+      lastSelectedIndex: -1,
+      searchHits: null,
+      searchQuery: "",
+      searchSeq: 0,
+      loadSeq: 0,
+      scrollTop: 0,
+      stale: false,
+    };
+  }
+
+  private readSavedTabs(): { active: number; tabs: { key: string; display: string }[] } | null {
+    try {
+      const raw = localStorage.getItem(TABS_KEY);
+      if (!raw) return null;
+      const parsed: unknown = JSON.parse(raw);
+      if (!parsed || typeof parsed !== "object") return null;
+      const obj = parsed as { active?: unknown; tabs?: unknown };
+      if (!Array.isArray(obj.tabs)) return null;
+      const tabs = obj.tabs
+        .filter(
+          (t): t is { key: string; display: string } =>
+            !!t &&
+            typeof t === "object" &&
+            typeof (t as { key?: unknown }).key === "string" &&
+            (t as { key: string }).key.length > 0 &&
+            typeof (t as { display?: unknown }).display === "string",
+        )
+        .slice(0, MAX_TABS);
+      if (tabs.length === 0) return null;
+      const rawActive = typeof obj.active === "number" ? Math.floor(obj.active) : 0;
+      const active = Math.min(Math.max(0, rawActive), tabs.length - 1);
+      return { active, tabs };
+    } catch {
+      return null;
+    }
+  }
+
+  private saveTabs(): void {
+    try {
+      const persisted = this.tabs.filter((tab) => tab.key);
+      if (persisted.length === 0) return;
+      const activeIdx = persisted.findIndex((tab) => tab.id === this.activeTabId);
+      localStorage.setItem(
+        TABS_KEY,
+        JSON.stringify({
+          active: activeIdx < 0 ? 0 : activeIdx,
+          tabs: persisted.map((tab) => ({ key: tab.key, display: tab.display })),
+        }),
+      );
+    } catch {
+      // 忽略本地存储失败
+    }
+  }
+
   private async doInit(): Promise<void> {
     await this.refreshLocations();
+    const saved = this.readSavedTabs();
+    if (saved) {
+      for (const item of saved.tabs) this.tabs.push(this.makeTab(item.key, item.display));
+      const active = Math.min(Math.max(0, saved.active), this.tabs.length - 1);
+      this.activeTabId = this.tabs[active].id;
+      this.showActiveTab();
+      const results = await Promise.all(
+        this.tabs.map((tab) => this.load({ pathKey: tab.key }, {}, tab)),
+      );
+      const failed = this.tabs.filter((_, index) => !results[index]);
+      if (failed.length > 0) {
+        const activeFailed = failed.some((tab) => tab.id === this.activeTabId);
+        this.tabs = this.tabs.filter((tab) => !failed.includes(tab));
+        if (this.tabs.length === 0) {
+          const tab = this.makeTab("", "");
+          this.tabs.push(tab);
+          this.activeTabId = tab.id;
+          const fallback = this.locations[0]?.key;
+          this.showActiveTab();
+          await this.load(fallback ? { pathKey: fallback } : {});
+        } else if (activeFailed) {
+          this.activeTabId = this.tabs[0].id;
+          this.showActiveTab();
+          const fallback = this.locations[0]?.key;
+          await this.load(fallback ? { pathKey: fallback } : {});
+        } else {
+          this.renderTabs();
+          this.saveTabs();
+        }
+      }
+      return;
+    }
     let lastKey: string | null = null;
     try {
       lastKey = localStorage.getItem(LAST_DIR_KEY);
     } catch {
       // 忽略本地存储失败
     }
+    const tab = this.makeTab("", "");
+    this.tabs.push(tab);
+    this.activeTabId = tab.id;
     const ok = lastKey ? await this.load({ pathKey: lastKey }) : false;
     if (!ok) {
       const fallback = this.locations[0]?.key;
@@ -352,6 +532,7 @@ export class FilePanel {
     this.btnNewFile.addEventListener("click", () => void this.createEntry(false));
     this.btnHidden.addEventListener("click", () => this.toggleHidden());
     this.btnAddFav.addEventListener("click", () => this.addFavorite());
+    this.btnNewTab.addEventListener("click", () => this.newTab());
 
     this.headRowEl.querySelectorAll<HTMLButtonElement>("[data-sort]").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -441,44 +622,59 @@ export class FilePanel {
       // 保持旧列表
     }
     this.renderLocations();
+    if (this.tabs.length > 0) this.renderTabs();
   }
 
   private async load(
     params: { pathKey?: string; typedPath?: string },
     opts: { push?: boolean; selectKey?: string } = {},
+    tab: FileTab = this.activeTab,
   ): Promise<boolean> {
-    const seq = ++this.loadSeq;
+    const seq = ++tab.loadSeq;
     try {
       const res = await api.fsList({ ...params, includeHidden: this.includeHidden });
-      if (seq !== this.loadSeq) return false;
-      this.listing = res;
-      this.searchSeq++;
-      this.searchHits = null;
-      this.searchQuery = "";
-      this.searchInput.value = "";
-      this.selected.clear();
-      this.lastSelectedIndex = -1;
+      if (seq !== tab.loadSeq) return false;
+      tab.key = res.key;
+      tab.display = res.display;
+      tab.listing = res;
+      tab.searchSeq++;
+      tab.searchHits = null;
+      tab.searchQuery = "";
+      tab.selected.clear();
+      tab.lastSelectedIndex = -1;
+      tab.stale = false;
       if (opts.selectKey && res.entries.some((e) => e.key === opts.selectKey)) {
-        this.selected.add(opts.selectKey);
+        tab.selected.add(opts.selectKey);
       }
-      if (opts.push !== false) this.pushHistory(res.key, res.display);
-      this.saveLastDir(res.key);
-      this.cancelPathEdit();
-      this.renderAll();
-      if (opts.selectKey) this.scrollSelectedIntoView();
+      if (opts.push !== false) {
+        this.pushHistoryTo(tab, res.key, res.display);
+        tab.scrollTop = 0;
+      }
+      if (tab === this.activeTab) {
+        this.saveLastDir(res.key);
+        window.clearTimeout(this.searchTimer);
+        this.cancelPathEdit();
+        this.searchInput.value = tab.searchQuery;
+        this.renderAll();
+        this.listEl.scrollTop = tab.scrollTop;
+        if (opts.selectKey) this.scrollSelectedIntoView();
+      } else if (this.tabs.includes(tab)) {
+        this.renderTabs();
+      }
+      this.saveTabs();
       return true;
     } catch (err) {
-      if (seq === this.loadSeq) this.deps.toast(String(err));
+      if (seq === tab.loadSeq && tab === this.activeTab) this.deps.toast(String(err));
       return false;
     }
   }
 
-  private pushHistory(key: string, display: string): void {
-    if (this.history[this.historyIndex]?.key === key) return;
-    this.history = this.history.slice(0, this.historyIndex + 1);
-    this.history.push({ key, display });
-    if (this.history.length > 100) this.history.shift();
-    this.historyIndex = this.history.length - 1;
+  private pushHistoryTo(tab: FileTab, key: string, display: string): void {
+    if (tab.history[tab.historyIndex]?.key === key) return;
+    tab.history = tab.history.slice(0, tab.historyIndex + 1);
+    tab.history.push({ key, display });
+    if (tab.history.length > 100) tab.history.shift();
+    tab.historyIndex = tab.history.length - 1;
   }
 
   private saveLastDir(key: string): void {
@@ -509,21 +705,237 @@ export class FilePanel {
   }
 
   private async refresh(selectKey?: string): Promise<void> {
-    if (!this.listing) return;
-    if (this.searchQuery.trim()) {
-      await this.runSearch();
+    const tab = this.activeTab;
+    if (!tab.listing) return;
+    tab.scrollTop = this.listEl.scrollTop;
+    if (tab.searchQuery.trim()) {
+      await this.searchInTab(tab, tab.searchQuery);
       return;
     }
     await this.load(
-      { pathKey: this.listing.key },
+      { pathKey: tab.listing.key },
       { push: false, selectKey: selectKey ?? this.singleSelectedKey() ?? undefined },
     );
+  }
+
+  // ---------- 标签页 ----------
+
+  private showActiveTab(): void {
+    const tab = this.activeTab;
+    this.closeMenu();
+    this.cancelPathEdit();
+    this.searchInput.value = tab.searchQuery;
+    this.renderAll();
+    this.listEl.scrollTop = tab.scrollTop;
+  }
+
+  private syncTabContent(tab: FileTab): void {
+    if (tab.id !== this.activeTabId) return;
+    if (!tab.key) return;
+    if (tab.listing === null) {
+      void this.load({ pathKey: tab.key }, {}, tab);
+    } else if (tab.stale) {
+      tab.stale = false;
+      if (tab.searchQuery.trim()) void this.searchInTab(tab, tab.searchQuery);
+      else void this.load({ pathKey: tab.key }, { push: false }, tab);
+    }
+  }
+
+  private switchTab(id: number): void {
+    if (id === this.activeTabId) {
+      this.listEl.focus({ preventScroll: true });
+      return;
+    }
+    const next = this.tabs.find((tab) => tab.id === id);
+    if (!next) return;
+    const prev = this.activeTab;
+    prev.scrollTop = this.listEl.scrollTop;
+    window.clearTimeout(this.searchTimer);
+    this.previewSeq++;
+    this.activeTabId = id;
+    this.showActiveTab();
+    if (next.key) this.saveLastDir(next.key);
+    this.syncTabContent(next);
+    this.saveTabs();
+    this.listEl.focus({ preventScroll: true });
+  }
+
+  private closedFallback(): void {
+    const next = this.tabs.find((tab) => tab.id === this.activeTabId);
+    if (!next) return;
+    this.showActiveTab();
+    this.syncTabContent(next);
+    if (next.key) this.saveLastDir(next.key);
+  }
+
+  private closeTab(id: number): void {
+    if (this.tabs.length <= 1) return;
+    const idx = this.tabs.findIndex((tab) => tab.id === id);
+    if (idx < 0) return;
+    const closing = this.tabs[idx];
+    if (closing.id === this.activeTabId) {
+      this.tabs.splice(idx, 1);
+      const next = this.tabs[Math.min(idx, this.tabs.length - 1)];
+      this.activeTabId = next.id;
+      window.clearTimeout(this.searchTimer);
+      this.previewSeq++;
+      this.closedFallback();
+      this.listEl.focus({ preventScroll: true });
+    } else {
+      closing.loadSeq++;
+      this.tabs.splice(idx, 1);
+      this.renderTabs();
+    }
+    this.saveTabs();
+  }
+
+  private closeActiveTab(): void {
+    this.closeTab(this.activeTabId);
+  }
+
+  private cycleTab(delta: number): void {
+    if (this.tabs.length <= 1) return;
+    const idx = this.tabs.findIndex((tab) => tab.id === this.activeTabId);
+    const next = (idx + delta + this.tabs.length) % this.tabs.length;
+    this.switchTab(this.tabs[next].id);
+  }
+
+  private newTab(): void {
+    if (this.tabs.length >= MAX_TABS) {
+      this.deps.toast(`最多同时打开 ${MAX_TABS} 个标签页`);
+      return;
+    }
+    const cur = this.activeTab;
+    cur.scrollTop = this.listEl.scrollTop;
+    window.clearTimeout(this.searchTimer);
+    const tab = this.makeTab("", "");
+    this.tabs.push(tab);
+    const fromKey = cur.key;
+    this.activeTabId = tab.id;
+    this.showActiveTab();
+    this.saveTabs();
+    void this.load(fromKey ? { pathKey: fromKey } : {}, {}, tab);
+    this.listEl.focus({ preventScroll: true });
+  }
+
+  /** 在新标签页打开目录；activate=false 时在后台打开（中键） */
+  private openInNewTab(pathKey: string, activate = true): void {
+    if (this.tabs.length >= MAX_TABS) {
+      this.deps.toast(`最多同时打开 ${MAX_TABS} 个标签页`);
+      return;
+    }
+    const cur = this.activeTab;
+    if (!cur.listing) {
+      void this.load({ pathKey });
+      return;
+    }
+    if (activate) cur.scrollTop = this.listEl.scrollTop;
+    window.clearTimeout(this.searchTimer);
+    const tab = this.makeTab("", "");
+    this.tabs.push(tab);
+    if (activate) {
+      this.activeTabId = tab.id;
+      this.showActiveTab();
+    }
+    void this.load({ pathKey }, {}, tab);
+    this.renderTabs();
+    this.saveTabs();
+    if (activate) this.listEl.focus({ preventScroll: true });
+  }
+
+  private markTabsStale(keys: string[]): void {
+    const affected = new Set(keys);
+    for (const tab of this.tabs) {
+      if (tab.id !== this.activeTabId && tab.listing && affected.has(tab.listing.key)) {
+        tab.stale = true;
+      }
+    }
+  }
+
+  private markAllTabsStale(): void {
+    for (const tab of this.tabs) {
+      if (tab.id !== this.activeTabId && tab.listing) tab.stale = true;
+    }
+  }
+
+  private tabLabel(tab: FileTab): string {
+    if (!tab.key) return "新标签页";
+    const loc = this.locations.find((l) => l.key === tab.key);
+    if (loc) return loc.label;
+    const fav = this.favorites.find((f) => f.key === tab.key);
+    if (fav) return fav.label;
+    if (!tab.display) return "…";
+    return lastSegment(tab.display) || tab.display;
+  }
+
+  private tabIcon(tab: FileTab): string {
+    const loc = this.locations.find((l) => l.key === tab.key);
+    if (loc) return LOC_ICONS[loc.id] ?? "folder";
+    if (this.favorites.some((f) => f.key === tab.key)) return "star";
+    return "folder";
+  }
+
+  private renderTabs(): void {
+    this.tabsEl.innerHTML = "";
+    for (const tab of this.tabs) {
+      const el = document.createElement("div");
+      el.className = "files-tab" + (tab.id === this.activeTabId ? " active" : "");
+      el.dataset.tabId = String(tab.id);
+      el.setAttribute("role", "tab");
+      el.setAttribute("aria-selected", tab.id === this.activeTabId ? "true" : "false");
+      el.title = tab.display || "新标签页";
+      const ico = document.createElement("span");
+      ico.className = "ico";
+      ico.innerHTML = icons[this.tabIcon(tab)] ?? "";
+      const label = document.createElement("span");
+      label.className = "files-tab-label";
+      label.textContent = this.tabLabel(tab);
+      el.append(ico, label);
+      if (this.tabs.length > 1) {
+        const close = document.createElement("button");
+        close.className = "files-tab-close";
+        close.type = "button";
+        close.title = "关闭标签页 (⌘W)";
+        close.textContent = "×";
+        close.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          this.closeTab(tab.id);
+        });
+        el.append(close);
+      }
+      el.addEventListener("click", () => this.switchTab(tab.id));
+      el.addEventListener("mousedown", (ev) => {
+        if (ev.button === 1) ev.preventDefault();
+      });
+      el.addEventListener("auxclick", (ev) => {
+        if (ev.button === 1) {
+          ev.preventDefault();
+          this.closeTab(tab.id);
+        }
+      });
+      el.addEventListener("dragover", (ev) => {
+        if (!this.dragPayload || !tab.key) return;
+        ev.preventDefault();
+        if (ev.dataTransfer) ev.dataTransfer.dropEffect = ev.altKey ? "copy" : "move";
+        el.classList.add("drop-target");
+      });
+      el.addEventListener("dragleave", () => el.classList.remove("drop-target"));
+      el.addEventListener("drop", (ev) => {
+        if (!this.dragPayload || !tab.key) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        el.classList.remove("drop-target");
+        void this.performDrop(tab.key, ev.altKey);
+      });
+      this.tabsEl.append(el);
+    }
   }
 
   // ---------- 渲染 ----------
 
   private renderAll(): void {
     this.renderLocations();
+    this.renderTabs();
     this.renderPath();
     this.renderHeader();
     this.renderList();
@@ -573,7 +985,19 @@ export class FilePanel {
     text.textContent = label;
     btn.append(ico, text);
 
-    btn.addEventListener("click", () => void this.load({ pathKey: key }));
+    btn.addEventListener("click", (ev) => {
+      if (ev.metaKey || ev.ctrlKey) this.openInNewTab(key);
+      else void this.load({ pathKey: key });
+    });
+    btn.addEventListener("mousedown", (ev) => {
+      if (ev.button === 1) ev.preventDefault();
+    });
+    btn.addEventListener("auxclick", (ev) => {
+      if (ev.button === 1) {
+        ev.preventDefault();
+        this.openInNewTab(key, false);
+      }
+    });
     btn.addEventListener("contextmenu", (ev) => {
       ev.preventDefault();
       this.showLocationMenu(ev, { key, display, label }, iconId === "favorite");
@@ -772,6 +1196,17 @@ export class FilePanel {
 
     row.addEventListener("click", (ev) => this.onRowClick(ev, index, item));
     row.addEventListener("dblclick", () => this.openEntry(item));
+    if (item.isDir) {
+      row.addEventListener("mousedown", (ev) => {
+        if (ev.button === 1) ev.preventDefault();
+      });
+      row.addEventListener("auxclick", (ev) => {
+        if (ev.button === 1) {
+          ev.preventDefault();
+          this.openInNewTab(item.key, false);
+        }
+      });
+    }
     row.addEventListener("contextmenu", (ev) => {
       ev.preventDefault();
       ev.stopPropagation();
@@ -1177,6 +1612,7 @@ export class FilePanel {
 
   private async createEntry(isDir: boolean): Promise<void> {
     if (!this.listing) return;
+    const dirKey = this.listing.key;
     const name = await askText({
       title: isDir ? "新建文件夹" : "新建文件",
       label: "名称",
@@ -1188,7 +1624,8 @@ export class FilePanel {
     const trimmed = name.trim();
     if (!trimmed) return;
     try {
-      const created = await api.fsCreate(this.listing.key, trimmed, isDir);
+      const created = await api.fsCreate(dirKey, trimmed, isDir);
+      this.markTabsStale([dirKey]);
       if (this.searchQuery.trim()) await this.runSearch();
       else await this.refresh(created.key);
       this.deps.toast(isDir ? `已创建文件夹：${created.name}` : `已创建文件：${created.name}`);
@@ -1198,6 +1635,7 @@ export class FilePanel {
   }
 
   private async renameItem(item: RowItem): Promise<void> {
+    const dirKey = this.listing?.key ?? "";
     const name = await askText({
       title: "重命名",
       label: "新名称",
@@ -1209,6 +1647,7 @@ export class FilePanel {
     if (!trimmed || trimmed === item.name) return;
     try {
       const renamed = await api.fsRename(item.key, trimmed);
+      if (dirKey) this.markTabsStale([dirKey]);
       if (this.searchQuery.trim()) await this.runSearch();
       else await this.refresh(renamed.key);
       this.deps.toast(`已重命名为：${renamed.name}`);
@@ -1266,6 +1705,7 @@ export class FilePanel {
         created = await run(true);
       }
       if (clip.mode === "cut") this.clipboard = null;
+      this.markTabsStale([destDirKey, clip.sourceDirKey]);
       if (created.length === 0) {
         this.renderStatus();
         this.deps.toast("文件已在当前文件夹中");
@@ -1304,6 +1744,7 @@ export class FilePanel {
         created = await run(true);
       }
       if (created.length === 0) return;
+      this.markTabsStale([destDirKey, payload.sourceDirKey]);
       if (this.searchQuery.trim()) await this.runSearch();
       else await this.refresh(created.length === 1 ? created[0].key : undefined);
       this.deps.toast(copy ? `已复制 ${created.length} 项` : `已移动 ${created.length} 项`);
@@ -1315,6 +1756,7 @@ export class FilePanel {
   private async trashSelected(permanent: boolean): Promise<void> {
     const items = this.selectedItems();
     if (items.length === 0) return;
+    const dirKey = this.listing?.key ?? "";
     if (permanent) {
       const single = items.length === 1;
       const ok = await confirmAction({
@@ -1338,6 +1780,7 @@ export class FilePanel {
       }
       this.selected.clear();
       this.lastSelectedIndex = -1;
+      if (dirKey) this.markTabsStale([dirKey]);
       if (this.searchQuery.trim()) await this.runSearch();
       else await this.refresh();
       this.deps.toast(
@@ -1387,31 +1830,44 @@ export class FilePanel {
 
   private onSearchInput(): void {
     window.clearTimeout(this.searchTimer);
-    this.searchTimer = window.setTimeout(() => void this.runSearch(), 220);
+    const tab = this.activeTab;
+    const q = this.searchInput.value.trim();
+    tab.searchQuery = q;
+    this.searchTimer = window.setTimeout(() => void this.searchInTab(tab, q), 220);
   }
 
   private async runSearch(): Promise<void> {
-    window.clearTimeout(this.searchTimer);
+    const tab = this.activeTab;
     const q = this.searchInput.value.trim();
-    this.searchQuery = q;
-    if (!this.listing) return;
+    await this.searchInTab(tab, q);
+  }
+
+  private async searchInTab(tab: FileTab, q: string): Promise<void> {
+    window.clearTimeout(this.searchTimer);
+    tab.searchQuery = q;
+    const listing = tab.listing;
+    if (!listing) return;
     if (!q) {
-      this.searchHits = null;
-      this.selected.clear();
-      this.lastSelectedIndex = -1;
-      this.renderAll();
+      tab.searchHits = null;
+      tab.selected.clear();
+      tab.lastSelectedIndex = -1;
+      if (tab === this.activeTab) {
+        if (this.searchInput.value !== "") this.searchInput.value = "";
+        this.renderAll();
+      }
       return;
     }
-    const seq = ++this.searchSeq;
+    const dirKey = listing.key;
+    const seq = ++tab.searchSeq;
     try {
-      const hits = await api.fsSearch(this.listing.key, q, this.includeHidden);
-      if (seq !== this.searchSeq) return;
-      this.searchHits = hits;
-      this.selected.clear();
-      this.lastSelectedIndex = -1;
-      this.renderAll();
+      const hits = await api.fsSearch(dirKey, q, this.includeHidden);
+      if (seq !== tab.searchSeq || tab.listing?.key !== dirKey) return;
+      tab.searchHits = hits;
+      tab.selected.clear();
+      tab.lastSelectedIndex = -1;
+      if (tab === this.activeTab) this.renderAll();
     } catch (err) {
-      if (seq === this.searchSeq) this.deps.toast(String(err));
+      if (seq === tab.searchSeq && tab === this.activeTab) this.deps.toast(String(err));
     }
   }
 
@@ -1434,6 +1890,7 @@ export class FilePanel {
       // 忽略本地存储失败
     }
     this.updateHiddenButton();
+    this.markAllTabsStale();
     if (!this.listing) return;
     if (this.searchQuery.trim()) void this.runSearch();
     else void this.load({ pathKey: this.listing.key }, { push: false });
@@ -1610,6 +2067,11 @@ export class FilePanel {
       if (!item.isDir && isMarkdown(item.name)) {
         menu.append(this.menuItem("用笔记打开", "markdown", () => void this.openInNotes(item)));
       }
+      if (item.isDir) {
+        menu.append(
+          this.menuItem("在新标签页打开", "plus", () => this.openInNewTab(item.key)),
+        );
+      }
       menu.append(
         this.menuItem("在访达中显示", "folder-open", () => {
           void this.runAction(() => api.fsReveal(item.key));
@@ -1711,6 +2173,9 @@ export class FilePanel {
       menu.append(
         this.menuItem("打开", "folder-open", () => void this.load({ pathKey: loc.key })),
       );
+      menu.append(
+        this.menuItem("在新标签页打开", "plus", () => this.openInNewTab(loc.key)),
+      );
       menu.append(this.menuItem("复制路径", "copy", () => void this.copyText(loc.display)));
       menu.append(this.menuSep());
       const isFav = isFavorite || this.favorites.some((f) => f.key === loc.key);
@@ -1742,6 +2207,22 @@ export class FilePanel {
       const tag = target.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable) {
         if (target === this.searchInput) {
+          const inputMod = ev.metaKey || ev.ctrlKey;
+          const inputLower = ev.key.toLowerCase();
+          if (inputMod && !ev.shiftKey && /^[1-9]$/.test(ev.key)) {
+            const tab = this.tabs[Number(ev.key) - 1];
+            if (tab) {
+              ev.preventDefault();
+              this.switchTab(tab.id);
+            }
+            return;
+          }
+          if (inputMod && !ev.shiftKey && (inputLower === "t" || inputLower === "w")) {
+            ev.preventDefault();
+            if (inputLower === "t") this.newTab();
+            else this.closeActiveTab();
+            return;
+          }
           if (ev.key === "Escape") {
             ev.preventDefault();
             if (this.searchInput.value) this.clearSearch();
@@ -1761,6 +2242,29 @@ export class FilePanel {
     const key = ev.key;
     const lower = key.toLowerCase();
 
+    if (ev.ctrlKey && key === "Tab") {
+      ev.preventDefault();
+      this.cycleTab(ev.shiftKey ? -1 : 1);
+      return;
+    }
+    if (mod && !ev.shiftKey && lower === "t") {
+      ev.preventDefault();
+      this.newTab();
+      return;
+    }
+    if (mod && !ev.shiftKey && lower === "w") {
+      ev.preventDefault();
+      this.closeActiveTab();
+      return;
+    }
+    if (mod && !ev.shiftKey && /^[1-9]$/.test(key)) {
+      const tab = this.tabs[Number(key) - 1];
+      if (tab) {
+        ev.preventDefault();
+        this.switchTab(tab.id);
+      }
+      return;
+    }
     if (mod && !ev.shiftKey && lower === "a") {
       ev.preventDefault();
       this.selectAll();
