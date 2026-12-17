@@ -285,6 +285,19 @@ input:focus-visible {
   letter-spacing: 0.2px;
 }
 
+.brand-version {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  line-height: 1;
+  color: var(--text-mute);
+  background: var(--bg-0);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 3px 5px;
+  letter-spacing: 0;
+  user-select: none;
+}
+
 .ws-btn {
   display: inline-flex;
   align-items: center;

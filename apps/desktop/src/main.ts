@@ -2,6 +2,7 @@ import "@xterm/xterm/css/xterm.css";
 import "highlight.js/styles/github-dark.css";
 import "./style.css";
 
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { api, type FileEntry, type SearchHit } from "./api";
 import { openDataModal } from "./data";
 import { askText, confirmAction } from "./dialog";
@@ -28,6 +29,7 @@ const ui = {
   featureSsh: el("feature-ssh"),
   btnOpen: el<HTMLButtonElement>("btn-open"),
   wsName: el("ws-name"),
+  appVersion: el("app-version"),
   btnData: el<HTMLButtonElement>("btn-data"),
   dirtyDot: el("dirty-dot"),
   btnSave: el<HTMLButtonElement>("btn-save"),
@@ -192,8 +194,35 @@ function updateEditorBar(): void {
   }
 }
 
+/** 应用版本号，启动时从后端读取；为空表示尚未读取完成 */
+let appVersion = "";
+
 function updateTitle(): void {
-  document.title = current ? `${current.name} — DevPad` : "DevPad";
+  const suffix = appVersion ? ` v${appVersion}` : "";
+  const title = current ? `${current.name} — DevPad${suffix}` : `DevPad${suffix}`;
+  document.title = title;
+  // 同步系统窗口标题（浏览器或测试环境下可能不可用，失败忽略）
+  try {
+    void getCurrentWindow()
+      .setTitle(title)
+      .catch(() => {});
+  } catch {
+    // 非 Tauri 环境
+  }
+}
+
+/** 读取版本号：显示在顶栏品牌旁，并写入页面与窗口标题。 */
+async function loadAppVersion(): Promise<void> {
+  try {
+    const info = await api.appInfo();
+    appVersion = info.version;
+    ui.appVersion.textContent = `v${info.version}`;
+    ui.appVersion.title = `当前版本 v${info.version}`;
+    ui.appVersion.hidden = false;
+    updateTitle();
+  } catch {
+    // 读取失败时不显示版本，不影响其他功能
+  }
 }
 
 function applyViewMode(): void {
@@ -808,6 +837,7 @@ try {
 switchFeature(initialFeature);
 void ssh.init();
 void todos.init();
+void loadAppVersion();
 
 // 恢复远程文件面板上次的展开状态
 try {
