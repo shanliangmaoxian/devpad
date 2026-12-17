@@ -1,0 +1,29 @@
+[workspace]
+resolver = "3"
+members = ["crates/core", "apps/desktop/src-tauri"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "MIT"
+
+[workspace.dependencies]
+devpad-core = { path = "crates/core" }
+
+comrak = "1.4"
+portable-pty = "0.9"
+ignore = "0.4"
+base64 = "0.23"
+thiserror = "2.0"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+aes-gcm = "0.11"
+
+tauri = "2.13"
+tauri-build = "2.8"
+
+[profile.dev]
+# 降低依赖编译时间，自身 crate 仍保留完整调试信息
+[profile.dev.package."*"]
+opt-level = 1

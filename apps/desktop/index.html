@@ -1,0 +1,226 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>DevPad</title>
+  </head>
+  <body>
+    <div id="app" data-feature="notes">
+      <header class="topbar">
+        <div class="brand">
+          <span class="brand-mark"><span class="ico" data-icon="terminal"></span></span>
+          <span class="brand-name">DevPad</span>
+        </div>
+        <span class="feature-title ssh-only">SSH 连接</span>
+        <span class="feature-title todos-only">待办事项</span>
+        <button id="btn-open" class="ws-btn notes-only" title="切换工作区文件夹">
+          <span class="ico" data-icon="folder-open"></span>
+          <span id="ws-name" class="ws-name">打开文件夹</span>
+        </button>
+        <span class="spacer"></span>
+        <span id="dirty-dot" class="dirty notes-only" hidden><span class="dirty-dot"></span>未保存</span>
+        <button id="btn-save" class="btn primary notes-only" disabled title="保存当前文件 (⌘S)">
+          <span class="ico" data-icon="save"></span><span>保存</span>
+        </button>
+      </header>
+
+      <div class="app-body">
+        <nav class="rail" aria-label="功能切换">
+          <button class="rail-item active" data-feature="notes" title="Markdown 笔记">
+            <span class="ico" data-icon="markdown"></span>
+            <span class="rail-label">笔记</span>
+          </button>
+          <button class="rail-item" data-feature="todos" title="待办事项">
+            <span class="ico" data-icon="todo"></span>
+            <span class="rail-label">待办</span>
+          </button>
+          <button class="rail-item" data-feature="ssh" title="SSH 连接">
+            <span class="ico" data-icon="server"></span>
+            <span class="rail-label">SSH</span>
+          </button>
+        </nav>
+
+        <section id="feature-notes" class="feature feature-notes">
+          <main class="layout">
+            <aside class="sidebar">
+              <div class="side-tabs">
+                <button class="side-tab active" data-panel="files">
+                  <span class="ico" data-icon="folder"></span>文件
+                </button>
+                <button class="side-tab" data-panel="search">
+                  <span class="ico" data-icon="search"></span>搜索
+                </button>
+              </div>
+
+              <div id="panel-files" class="panel">
+                <div class="panel-head">
+                  <span class="panel-title">资源管理器</span>
+                  <div class="icon-group">
+                    <button id="btn-new-file" class="icon-btn" title="新建文件"><span class="ico" data-icon="file-plus"></span></button>
+                    <button id="btn-new-dir" class="icon-btn" title="新建文件夹"><span class="ico" data-icon="folder-plus"></span></button>
+                    <button id="btn-rename" class="icon-btn" title="重命名当前文件"><span class="ico" data-icon="edit"></span></button>
+                    <button id="btn-delete" class="icon-btn danger" title="删除当前文件"><span class="ico" data-icon="trash"></span></button>
+                    <button id="btn-refresh" class="icon-btn" title="刷新文件树"><span class="ico" data-icon="refresh"></span></button>
+                  </div>
+                </div>
+                <div id="file-tree" class="file-tree"></div>
+              </div>
+
+              <div id="panel-search" class="panel" hidden>
+                <div class="search-box">
+                  <span class="ico" data-icon="search"></span>
+                  <input id="search-input" type="search" placeholder="搜索标题、标签、正文" autocomplete="off" />
+                </div>
+                <div class="search-meta">
+                  <span id="search-meta">输入关键词开始搜索</span>
+                  <button id="btn-reindex" class="link-btn" title="重新扫描工作区内的 Markdown 笔记">重建索引</button>
+                </div>
+                <div id="search-results" class="search-results"></div>
+              </div>
+            </aside>
+
+            <section class="editor-area" id="editor-area">
+              <div class="editor-bar">
+                <span class="ico file-ico" data-icon="file-text"></span>
+                <span id="tab-name" class="tab-name">未打开文件</span>
+                <span id="encoding-badge" class="badge" hidden></span>
+                <span class="spacer"></span>
+                <div class="segmented" id="view-switch">
+                  <button data-view="edit">编辑</button>
+                  <button data-view="split" class="active">分栏</button>
+                  <button data-view="preview">预览</button>
+                </div>
+              </div>
+              <div class="editor-split">
+                <div id="editor-pane"></div>
+                <div id="preview-pane" class="preview">
+                  <div id="preview-content" class="markdown-body"></div>
+                </div>
+              </div>
+            </section>
+          </main>
+        </section>
+
+        <section id="feature-todos" class="feature feature-todos" hidden>
+          <aside class="todo-sidebar">
+            <div class="panel-head todo-side-head">
+              <span class="panel-title">待办分组</span>
+              <div class="icon-group">
+                <button id="btn-todo-new-group" class="icon-btn" title="新建分组"><span class="ico" data-icon="folder-plus"></span></button>
+                <button id="btn-todo-new" class="icon-btn" title="新建待办（可填写备注与分组）"><span class="ico" data-icon="plus"></span></button>
+              </div>
+            </div>
+            <div id="todo-groups" class="todo-groups"></div>
+          </aside>
+
+          <section class="todo-main">
+            <div class="todo-bar">
+              <span id="todo-view-title" class="todo-view-title">全部待办</span>
+              <span id="todo-stats" class="todo-stats"></span>
+              <span class="spacer"></span>
+              <div class="todo-search-wrap" id="todo-search-wrap">
+                <span class="ico" data-icon="search"></span>
+                <input id="todo-search" class="todo-search" type="search" placeholder="搜索标题或备注" autocomplete="off" spellcheck="false" aria-label="搜索待办" />
+              </div>
+              <div class="segmented" id="todo-mode" title="切换列表 / 统计视图">
+                <button data-mode="list" class="active">列表</button>
+                <button data-mode="stats">统计</button>
+              </div>
+              <div class="segmented" id="todo-filter">
+                <button data-filter="all" class="active">全部</button>
+                <button data-filter="active">进行中</button>
+                <button data-filter="overdue" title="已过截止日期且未完成">逾期</button>
+                <button data-filter="completed">已完成</button>
+              </div>
+            </div>
+            <div class="todo-quick-add" id="todo-quick-add">
+              <span class="ico" data-icon="plus"></span>
+              <input id="todo-quick-input" class="todo-quick-input" placeholder="添加待办，回车创建…" autocomplete="off" spellcheck="false" />
+              <input id="todo-quick-due" class="todo-quick-due" type="date" title="截止日期（可选）" aria-label="截止日期（可选）" />
+              <select id="todo-quick-group" class="todo-select" title="新待办所属分组"></select>
+              <button id="todo-quick-btn" class="btn primary small">添加</button>
+            </div>
+            <div class="todo-content" id="todo-content">
+              <div id="todo-list" class="todo-list"></div>
+              <aside id="todo-detail" class="todo-detail" hidden></aside>
+            </div>
+            <div id="todo-stats-panel" class="todo-stats-panel" hidden></div>
+          </section>
+        </section>
+
+        <section id="feature-ssh" class="feature feature-ssh" hidden>
+          <aside class="ssh-sidebar">
+            <div class="panel-head ssh-head">
+              <span class="panel-title">SSH 连接</span>
+              <div class="icon-group">
+                <button id="btn-new-group" class="icon-btn" title="新建分组"><span class="ico" data-icon="folder-plus"></span></button>
+                <button id="btn-new-conn" class="icon-btn" title="新建连接"><span class="ico" data-icon="plus"></span></button>
+              </div>
+            </div>
+            <div id="ssh-groups" class="ssh-groups"></div>
+          </aside>
+
+          <section class="ssh-main">
+            <div class="terminal-bar">
+              <span class="term-title ico" data-icon="terminal"></span>
+              <div id="term-tabs" class="term-tabs"></div>
+              <span class="spacer"></span>
+              <button id="btn-sftp-toggle" class="btn small" title="远程文件（SFTP 上传 / 下载）"><span class="ico" data-icon="folder"></span>文件</button>
+              <button id="btn-term-local" class="btn small" title="在工作区目录打开本地终端"><span class="ico" data-icon="plus"></span>本地终端</button>
+            </div>
+            <div class="term-body">
+              <div id="term-container" class="term-container">
+                <div id="term-empty" class="term-empty">
+                  <span class="ico big" data-icon="terminal"></span>
+                  <div>双击左侧 SSH 连接打开终端，或点击“本地终端”开始</div>
+                </div>
+              </div>
+              <aside id="sftp-panel" class="sftp-panel" hidden>
+                <div class="sftp-head">
+                  <span class="sftp-title"><span class="ico" data-icon="folder"></span><span>远程文件</span></span>
+                  <div class="icon-group">
+                    <button id="btn-sftp-upload" class="icon-btn" title="上传本地文件到当前目录"><span class="ico" data-icon="upload"></span></button>
+                    <button id="btn-sftp-mkdir" class="icon-btn" title="新建文件夹"><span class="ico" data-icon="folder-plus"></span></button>
+                    <button id="btn-sftp-refresh" class="icon-btn" title="刷新当前目录"><span class="ico" data-icon="refresh"></span></button>
+                    <button id="btn-sftp-close" class="icon-btn" title="关闭远程文件面板"><span class="ico" data-icon="x"></span></button>
+                  </div>
+                </div>
+                <div id="sftp-target" class="sftp-target"></div>
+                <div class="sftp-pathbar">
+                  <button id="btn-sftp-up" class="icon-btn" title="上一级目录"><span class="ico" data-icon="arrow-up"></span></button>
+                  <span id="sftp-path" class="sftp-path">—</span>
+                </div>
+                <div id="sftp-status" class="sftp-status" hidden></div>
+                <div id="sftp-list" class="sftp-list"></div>
+              </aside>
+            </div>
+          </section>
+        </section>
+      </div>
+
+      <div id="picker" class="modal" hidden>
+        <div class="modal-card picker-card">
+          <div class="modal-head">
+            <div class="modal-title">打开文件夹</div>
+            <button id="picker-close" class="icon-btn" title="关闭"><span class="ico" data-icon="x"></span></button>
+          </div>
+          <div class="picker-path">
+            <button id="picker-up" class="icon-btn" title="上一级目录"><span class="ico" data-icon="arrow-up"></span></button>
+            <input id="picker-input" placeholder="输入路径后回车，支持 ~" autocomplete="off" spellcheck="false" />
+            <button id="picker-go" class="btn small">前往</button>
+          </div>
+          <div id="picker-list" class="picker-list"></div>
+          <div class="modal-actions">
+            <span id="picker-hint" class="picker-hint"></span>
+            <button id="picker-cancel" class="btn ghost">取消</button>
+            <button id="picker-confirm" class="btn primary">选择此文件夹</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="toast" class="toast" hidden></div>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
