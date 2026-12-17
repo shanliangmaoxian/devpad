@@ -7,6 +7,7 @@ import { api, type FileEntry, type SearchHit } from "./api";
 import { openDataModal } from "./data";
 import { askText, confirmAction } from "./dialog";
 import { createEditor } from "./editor";
+import { FilePanel } from "./files";
 import { hydrateIcons, icons } from "./icons";
 import { Preview } from "./preview";
 import { SftpPanel } from "./sftp";
@@ -27,6 +28,7 @@ const ui = {
   featureNotes: el("feature-notes"),
   featureTodos: el("feature-todos"),
   featureSsh: el("feature-ssh"),
+  featureFiles: el("feature-files"),
   btnOpen: el<HTMLButtonElement>("btn-open"),
   wsName: el("ws-name"),
   appVersion: el("app-version"),
@@ -82,7 +84,7 @@ let savedContent = "";
 let dirty = false;
 let activePanel: "files" | "search" = "files";
 let viewMode: "edit" | "split" | "preview" = "split";
-type Feature = "notes" | "todos" | "ssh";
+type Feature = "notes" | "todos" | "ssh" | "files";
 const FEATURE_KEY = "devpad.feature";
 let feature: Feature = "notes";
 
@@ -134,6 +136,13 @@ const editor = createEditor(el("editor-pane"), {
 const terminals = new TerminalManager(el("term-container"), el("term-tabs"), el("term-empty"), toast);
 const ssh = new SshPanel(ui.sshGroups, terminals, toast);
 const todos = new TodoPanel(ui.featureTodos, toast);
+const files = new FilePanel(ui.featureFiles, {
+  toast,
+  onOpenInNotes: async (file) => {
+    await openFile({ key: file.key, path: file.path, name: file.name });
+    switchFeature("notes");
+  },
+});
 
 // ---------- 远程文件面板（SFTP） ----------
 
@@ -154,7 +163,7 @@ const sftp = new SftpPanel(ui.sftpPanel, toast, () => setSftpOpen(false));
 terminals.onActiveChange = () => sftp.syncActive(terminals.activeSsh());
 ui.btnSftpToggle.addEventListener("click", () => setSftpOpen(ui.sftpPanel.hidden));
 
-// ---------- 功能切换（笔记 / 待办 / SSH） ----------
+// ---------- 功能切换（笔记 / 待办 / SSH / 本地文件） ----------
 
 function switchFeature(next: Feature): void {
   feature = next;
@@ -162,6 +171,7 @@ function switchFeature(next: Feature): void {
   ui.featureNotes.hidden = next !== "notes";
   ui.featureTodos.hidden = next !== "todos";
   ui.featureSsh.hidden = next !== "ssh";
+  ui.featureFiles.hidden = next !== "files";
   document.querySelectorAll<HTMLButtonElement>(".rail-item").forEach((btn) => {
     btn.classList.toggle("active", btn.dataset.feature === next);
   });
@@ -174,6 +184,7 @@ function switchFeature(next: Feature): void {
   if (next === "ssh") {
     requestAnimationFrame(() => terminals.fitActive());
   }
+  if (next === "files") files.onShow();
 }
 
 function setDirty(value: boolean): void {
@@ -797,7 +808,8 @@ ui.btnTermLocal.addEventListener("click", () => void terminals.openLocal());
 document.querySelectorAll<HTMLButtonElement>(".rail-item").forEach((btn) => {
   btn.addEventListener("click", () => {
     const value = btn.dataset.feature;
-    const next: Feature = value === "ssh" ? "ssh" : value === "todos" ? "todos" : "notes";
+    const next: Feature =
+      value === "ssh" ? "ssh" : value === "todos" ? "todos" : value === "files" ? "files" : "notes";
     if (next !== feature) switchFeature(next);
   });
 });
@@ -830,7 +842,7 @@ renderTree();
 let initialFeature: Feature = "notes";
 try {
   const saved = localStorage.getItem(FEATURE_KEY);
-  if (saved === "ssh" || saved === "todos") initialFeature = saved;
+  if (saved === "ssh" || saved === "todos" || saved === "files") initialFeature = saved;
 } catch {
   // 忽略本地存储失败
 }

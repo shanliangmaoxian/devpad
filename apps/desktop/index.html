@@ -15,6 +15,7 @@
         </div>
         <span class="feature-title ssh-only">SSH 连接</span>
         <span class="feature-title todos-only">待办事项</span>
+        <span class="feature-title files-only">本地文件</span>
         <button id="btn-open" class="ws-btn notes-only" title="切换工作区文件夹">
           <span class="ico" data-icon="folder-open"></span>
           <span id="ws-name" class="ws-name">打开文件夹</span>
@@ -34,6 +35,10 @@
           <button class="rail-item active" data-feature="notes" title="Markdown 笔记">
             <span class="ico" data-icon="markdown"></span>
             <span class="rail-label">笔记</span>
+          </button>
+          <button class="rail-item" data-feature="files" title="本地文件">
+            <span class="ico" data-icon="folder"></span>
+            <span class="rail-label">文件</span>
           </button>
           <button class="rail-item" data-feature="todos" title="待办事项">
             <span class="ico" data-icon="todo"></span>
@@ -104,6 +109,59 @@
               </div>
             </section>
           </main>
+        </section>
+
+        <section id="feature-files" class="feature feature-files" hidden>
+          <aside class="files-sidebar">
+            <div class="panel-head files-side-head">
+              <span class="panel-title">位置</span>
+              <div class="icon-group">
+                <button id="btn-files-add-fav" class="icon-btn" title="收藏当前目录"><span class="ico" data-icon="star"></span></button>
+              </div>
+            </div>
+            <div id="files-locations" class="files-locations"></div>
+            <div class="files-side-tip">拖拽文件到左侧位置可移动；右键位置可收藏或取消收藏。</div>
+          </aside>
+          <section class="files-main">
+            <div class="files-toolbar">
+              <div class="icon-group">
+                <button id="btn-files-back" class="icon-btn" title="后退 (⌘[)" disabled><span class="ico" data-icon="arrow-left"></span></button>
+                <button id="btn-files-forward" class="icon-btn" title="前进 (⌘])" disabled><span class="ico" data-icon="arrow-right"></span></button>
+                <button id="btn-files-up" class="icon-btn" title="上一级目录 (⌘↑)" disabled><span class="ico" data-icon="arrow-up"></span></button>
+              </div>
+              <div id="files-path-wrap" class="files-path-wrap">
+                <div id="files-path" class="files-path" title="双击或按 ⌘L 编辑路径"></div>
+                <input id="files-path-input" class="files-path-input" hidden autocomplete="off" spellcheck="false" placeholder="输入路径后回车，支持 ~" />
+              </div>
+              <div class="files-search-wrap">
+                <span class="ico" data-icon="search"></span>
+                <input id="files-search" type="search" placeholder="在当前目录搜索…" autocomplete="off" spellcheck="false" aria-label="搜索文件" />
+              </div>
+              <div class="icon-group">
+                <button id="btn-files-hidden" class="icon-btn" title="显示隐藏文件"><span class="ico" data-icon="eye"></span></button>
+                <button id="btn-files-new-folder" class="icon-btn" title="新建文件夹 (⌘⇧N)"><span class="ico" data-icon="folder-plus"></span></button>
+                <button id="btn-files-new-file" class="icon-btn" title="新建文件"><span class="ico" data-icon="file-plus"></span></button>
+                <button id="btn-files-refresh" class="icon-btn" title="刷新 (⌘R)"><span class="ico" data-icon="refresh"></span></button>
+              </div>
+            </div>
+            <div class="files-body">
+              <div class="files-list-wrap">
+                <div class="files-head-row" id="files-head-row">
+                  <button class="files-col" data-sort="name">名称</button>
+                  <button class="files-col" data-sort="size">大小</button>
+                  <button class="files-col" data-sort="modified">修改时间</button>
+                  <button class="files-col" data-sort="type">类型</button>
+                </div>
+                <div id="files-list" class="files-list" tabindex="0"></div>
+              </div>
+              <aside id="files-preview" class="files-preview"></aside>
+            </div>
+            <div class="files-statusbar">
+              <span id="files-status" class="files-status">—</span>
+              <span class="spacer"></span>
+              <span id="files-clipboard" class="files-clipboard"></span>
+            </div>
+          </section>
         </section>
 
         <section id="feature-todos" class="feature feature-todos" hidden>

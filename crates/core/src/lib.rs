@@ -1,6 +1,7 @@
 //! DevPad 核心逻辑：不依赖任何 GUI 框架，方便单测和将来复用（CLI / TUI）。
 
 pub mod error;
+pub mod localfs;
 pub mod markdown;
 pub mod notes;
 pub mod pathkey;

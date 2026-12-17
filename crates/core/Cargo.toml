@@ -17,6 +17,7 @@ base64.workspace = true
 aes-gcm.workspace = true
 encoding_rs = "0.8"
 chardetng = "1.0"
+trash.workspace = true
 
 [dev-dependencies]
 tempfile = "3"

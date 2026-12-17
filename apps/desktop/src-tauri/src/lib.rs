@@ -1,10 +1,11 @@
 use std::collections::{BTreeMap, HashMap};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
+use devpad_core::localfs::{self, FsEntry, FsHit, FsListing, FsLocation, FsPreview};
 use devpad_core::markdown::{self, Rendered};
 use devpad_core::notes::{NoteIndex, SearchHit};
 use devpad_core::pathkey;
@@ -95,22 +96,7 @@ fn home_dir() -> PathBuf {
 
 /// 绝对路径的展示文本：逐段用 GB18030 兜底解码，避免非 UTF-8 文件名变成替换符。
 fn display_abs(path: &Path) -> String {
-    let mut prefix = String::new();
-    let mut parts: Vec<String> = Vec::new();
-    for comp in path.components() {
-        match comp {
-            Component::RootDir => prefix.push('/'),
-            Component::Prefix(p) => {
-                prefix.push_str(&p.as_os_str().to_string_lossy());
-                if prefix.ends_with(':') {
-                    prefix.push('/');
-                }
-            }
-            Component::Normal(n) => parts.push(pathkey::display_name(n)),
-            _ => {}
-        }
-    }
-    format!("{prefix}{}", parts.join("/"))
+    localfs::display_path(path)
 }
 
 /// 应用内目录选择器：返回起始目录（用户主目录）。
@@ -121,6 +107,37 @@ fn default_workspace_dir() -> PickedDir {
         key: pathkey::encode(&home),
         display: display_abs(&home),
     }
+}
+
+/// 把路径键或用户输入的路径文本解析成绝对路径（支持 `~` 展开）。
+fn resolve_fs_target(
+    path_key: Option<String>,
+    typed_path: Option<String>,
+) -> Result<PathBuf, String> {
+    match typed_path
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+    {
+        Some(text) => {
+            if text == "~" {
+                Ok(home_dir())
+            } else if let Some(rest) = text.strip_prefix("~/") {
+                Ok(home_dir().join(rest))
+            } else {
+                Ok(PathBuf::from(text))
+            }
+        }
+        None => match path_key.filter(|k| !k.is_empty()) {
+            Some(key) => pathkey::decode(&key).map_err(|e| e.to_string()),
+            None => Ok(home_dir()),
+        },
+    }
+}
+
+fn decode_keys(keys: &[String]) -> Result<Vec<PathBuf>, String> {
+    keys.iter()
+        .map(|k| pathkey::decode(k).map_err(|e| e.to_string()))
+        .collect()
 }
 
 /// 应用内目录 / 文件选择器：列出指定目录下的子目录；`include_files` 为 true 时同时列出文件。
@@ -134,25 +151,7 @@ fn browse_dir(
     include_files: Option<bool>,
 ) -> Result<BrowseResult, String> {
     let include_files = include_files.unwrap_or(false);
-    let target = match typed_path
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-    {
-        Some(text) => {
-            // 展开 ~ 前缀，方便手动输入
-            if text == "~" {
-                home_dir()
-            } else if let Some(rest) = text.strip_prefix("~/") {
-                home_dir().join(rest)
-            } else {
-                PathBuf::from(text)
-            }
-        }
-        None => match path_key.filter(|k| !k.is_empty()) {
-            Some(key) => pathkey::decode(&key).map_err(|e| e.to_string())?,
-            None => home_dir(),
-        },
-    };
+    let target = resolve_fs_target(path_key, typed_path)?;
     let dir = target
         .canonicalize()
         .map_err(|e| format!("无法打开目录 {}: {e}", display_abs(&target)))?;
@@ -189,6 +188,276 @@ fn browse_dir(
         key: pathkey::encode(&dir),
         entries,
     })
+}
+
+// ---------- 本地文件管理 ----------
+
+/// 列出任意本地目录；`path_key` / `typed_path` 二选一，均为空时返回用户主目录。
+#[tauri::command]
+fn fs_list(
+    path_key: Option<String>,
+    typed_path: Option<String>,
+    include_hidden: Option<bool>,
+) -> Result<FsListing, String> {
+    let target = resolve_fs_target(path_key, typed_path)?;
+    localfs::list_dir(&target, include_hidden.unwrap_or(false)).map_err(|e| e.to_string())
+}
+
+/// 左侧快捷位置（主目录 / 桌面 / 下载 / 文档 / 当前工作区）。
+#[tauri::command]
+fn fs_locations(state: State<'_, AppState>) -> Result<Vec<FsLocation>, String> {
+    let workspace = lock(&state.workspace)?
+        .as_ref()
+        .map(|ws| ws.root().to_path_buf());
+    Ok(localfs::locations(workspace.as_deref()))
+}
+
+/// 在指定目录下新建文件或文件夹。
+#[tauri::command]
+fn fs_create(parent_key: String, name: String, is_dir: bool) -> Result<FsEntry, String> {
+    let parent = pathkey::decode(&parent_key).map_err(|e| e.to_string())?;
+    localfs::create_entry(&parent, &name, is_dir).map_err(|e| e.to_string())
+}
+
+/// 重命名文件或文件夹。
+#[tauri::command]
+fn fs_rename(key: String, new_name: String) -> Result<FsEntry, String> {
+    let path = pathkey::decode(&key).map_err(|e| e.to_string())?;
+    localfs::rename_entry(&path, &new_name).map_err(|e| e.to_string())
+}
+
+/// 复制文件 / 文件夹到目标目录（`overwrite` 为 true 时覆盖同名项）。
+#[tauri::command]
+async fn fs_copy(
+    sources: Vec<String>,
+    dest_dir_key: String,
+    overwrite: Option<bool>,
+) -> Result<Vec<FsEntry>, String> {
+    let sources = decode_keys(&sources)?;
+    let dest = pathkey::decode(&dest_dir_key).map_err(|e| e.to_string())?;
+    let overwrite = overwrite.unwrap_or(false);
+    tauri::async_runtime::spawn_blocking(move || {
+        let created = localfs::copy_into(&sources, &dest, overwrite).map_err(|e| e.to_string())?;
+        created
+            .iter()
+            .map(|p| localfs::entry_from_path(p).map_err(|e| e.to_string()))
+            .collect::<Result<Vec<FsEntry>, String>>()
+    })
+    .await
+    .map_err(|e| format!("复制任务执行失败: {e}"))?
+}
+
+/// 移动文件 / 文件夹到目标目录（`overwrite` 为 true 时覆盖同名项）。
+#[tauri::command]
+async fn fs_move(
+    sources: Vec<String>,
+    dest_dir_key: String,
+    overwrite: Option<bool>,
+) -> Result<Vec<FsEntry>, String> {
+    let sources = decode_keys(&sources)?;
+    let dest = pathkey::decode(&dest_dir_key).map_err(|e| e.to_string())?;
+    let overwrite = overwrite.unwrap_or(false);
+    tauri::async_runtime::spawn_blocking(move || {
+        let moved = localfs::move_into(&sources, &dest, overwrite).map_err(|e| e.to_string())?;
+        moved
+            .iter()
+            .map(|p| localfs::entry_from_path(p).map_err(|e| e.to_string()))
+            .collect::<Result<Vec<FsEntry>, String>>()
+    })
+    .await
+    .map_err(|e| format!("移动任务执行失败: {e}"))?
+}
+
+/// 把文件 / 文件夹移到系统废纸篓。
+#[tauri::command]
+async fn fs_trash(keys: Vec<String>) -> Result<(), String> {
+    let paths = decode_keys(&keys)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        localfs::trash_paths(&paths).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("移入废纸篓任务执行失败: {e}"))?
+}
+
+/// 永久删除文件 / 文件夹（不经过废纸篓）。
+#[tauri::command]
+async fn fs_delete(keys: Vec<String>) -> Result<(), String> {
+    let paths = decode_keys(&keys)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        localfs::remove_permanently(&paths).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("删除任务执行失败: {e}"))?
+}
+
+/// 在指定目录下递归按名称搜索。
+#[tauri::command]
+async fn fs_search(
+    dir_key: String,
+    query: String,
+    include_hidden: Option<bool>,
+) -> Result<Vec<FsHit>, String> {
+    let dir = pathkey::decode(&dir_key).map_err(|e| e.to_string())?;
+    let include_hidden = include_hidden.unwrap_or(false);
+    tauri::async_runtime::spawn_blocking(move || {
+        localfs::search_dir(&dir, &query, include_hidden).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("搜索任务执行失败: {e}"))?
+}
+
+/// 读取文件预览（文本 / 图片 / 二进制 / 目录）。
+#[tauri::command]
+async fn fs_preview(key: String) -> Result<FsPreview, String> {
+    let path = pathkey::decode(&key).map_err(|e| e.to_string())?;
+    tauri::async_runtime::spawn_blocking(move || localfs::preview(&path).map_err(|e| e.to_string()))
+        .await
+        .map_err(|e| format!("预览任务执行失败: {e}"))?
+}
+
+/// 用系统默认应用打开文件或文件夹。
+#[tauri::command]
+fn fs_open(key: String) -> Result<(), String> {
+    let path = pathkey::decode(&key).map_err(|e| e.to_string())?;
+    if !path.exists() {
+        return Err(format!("文件不存在: {}", display_abs(&path)));
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(&path)
+            .spawn()
+            .map_err(|e| format!("无法打开: {e}"))?;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("cmd")
+            .args(["/C", "start", ""])
+            .arg(&path)
+            .spawn()
+            .map_err(|e| format!("无法打开: {e}"))?;
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(&path)
+            .spawn()
+            .map_err(|e| format!("无法打开: {e}"))?;
+    }
+    Ok(())
+}
+
+/// 在系统文件管理器中显示（macOS 访达 / Windows 资源管理器 / Linux 默认文件管理器）。
+#[tauri::command]
+fn fs_reveal(key: String) -> Result<(), String> {
+    let path = pathkey::decode(&key).map_err(|e| e.to_string())?;
+    if !path.exists() {
+        return Err(format!("文件不存在: {}", display_abs(&path)));
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg("-R")
+            .arg(&path)
+            .spawn()
+            .map_err(|e| format!("无法在访达中显示: {e}"))?;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("explorer")
+            .arg(format!("/select,{}", path.display()))
+            .spawn()
+            .map_err(|e| format!("无法打开资源管理器: {e}"))?;
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let dir = if path.is_dir() {
+            path.clone()
+        } else {
+            path.parent().map(Path::to_path_buf).unwrap_or(path.clone())
+        };
+        std::process::Command::new("xdg-open")
+            .arg(dir)
+            .spawn()
+            .map_err(|e| format!("无法打开文件管理器: {e}"))?;
+    }
+    Ok(())
+}
+
+/// 在系统终端中打开该目录（文件则打开其所在目录）。
+#[tauri::command]
+fn fs_open_terminal(key: String) -> Result<(), String> {
+    let path = pathkey::decode(&key).map_err(|e| e.to_string())?;
+    if !path.exists() {
+        return Err(format!("路径不存在: {}", display_abs(&path)));
+    }
+    let dir = if path.is_dir() {
+        path
+    } else {
+        path.parent().map(Path::to_path_buf).unwrap_or(path)
+    };
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .args(["-a", "Terminal"])
+            .arg(&dir)
+            .spawn()
+            .map_err(|e| format!("无法打开终端: {e}"))?;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("cmd")
+            .args(["/C", "start", "cmd"])
+            .current_dir(&dir)
+            .spawn()
+            .map_err(|e| format!("无法打开终端: {e}"))?;
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        std::process::Command::new("x-terminal-emulator")
+            .current_dir(&dir)
+            .spawn()
+            .map_err(|e| format!("无法打开终端: {e}"))?;
+    }
+    Ok(())
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WorkspaceFile {
+    key: String,
+    path: String,
+    name: String,
+}
+
+/// 判断路径是否位于当前笔记工作区内；是则返回它在工作区中的相对路径键与展示路径。
+#[tauri::command]
+fn fs_workspace_file(
+    state: State<'_, AppState>,
+    key: String,
+) -> Result<Option<WorkspaceFile>, String> {
+    let path = pathkey::decode(&key).map_err(|e| e.to_string())?;
+    let canonical = path
+        .canonicalize()
+        .map_err(|e| format!("无法定位文件 {}: {e}", display_abs(&path)))?;
+    let guard = lock(&state.workspace)?;
+    let Some(ws) = guard.as_ref() else {
+        return Ok(None);
+    };
+    let Ok(rel) = canonical.strip_prefix(ws.root()) else {
+        return Ok(None);
+    };
+    if rel.as_os_str().is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(WorkspaceFile {
+        key: pathkey::encode(rel),
+        path: display_abs(rel),
+        name: rel
+            .file_name()
+            .map(pathkey::display_name)
+            .unwrap_or_else(|| display_abs(rel)),
+    }))
 }
 
 #[tauri::command]
@@ -1021,6 +1290,20 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             default_workspace_dir,
             browse_dir,
+            fs_list,
+            fs_locations,
+            fs_create,
+            fs_rename,
+            fs_copy,
+            fs_move,
+            fs_trash,
+            fs_delete,
+            fs_search,
+            fs_preview,
+            fs_open,
+            fs_reveal,
+            fs_open_terminal,
+            fs_workspace_file,
             open_workspace,
             list_dir,
             read_file,

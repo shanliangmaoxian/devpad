@@ -92,6 +92,65 @@ export interface BrowseResult {
   entries: BrowseEntry[];
 }
 
+export interface FsEntry {
+  name: string;
+  key: string;
+  isDir: boolean;
+  isSymlink: boolean;
+  /** 普通文件大小；文件夹为 null */
+  size: number | null;
+  modifiedMs: number | null;
+  createdMs: number | null;
+  /** Unix 权限位（如 rwxr-xr-x）；非 Unix 平台为空串 */
+  mode: string;
+}
+
+export interface FsCrumb {
+  name: string;
+  key: string;
+}
+
+export interface FsListing {
+  key: string;
+  display: string;
+  parentKey: string | null;
+  crumbs: FsCrumb[];
+  entries: FsEntry[];
+}
+
+export interface FsHit {
+  name: string;
+  key: string;
+  isDir: boolean;
+  size: number | null;
+  modifiedMs: number | null;
+  /** 相对于搜索起点的上级目录展示路径 */
+  relDir: string;
+}
+
+export interface FsLocation {
+  id: string;
+  label: string;
+  key: string;
+  display: string;
+}
+
+export interface FsPreview {
+  kind: "text" | "image" | "binary" | "dir";
+  text: string | null;
+  encoding: string | null;
+  hasBom: boolean;
+  truncated: boolean;
+  size: number;
+  dataUrl: string | null;
+}
+
+export interface WorkspaceFile {
+  key: string;
+  path: string;
+  name: string;
+}
+
 export interface SshGroup {
   id: string;
   name: string;
@@ -228,6 +287,29 @@ export const api = {
     invoke<ExportOutcome>("export_data", { dirKey, fileName, preferences }),
   importData: (fileKey: string, mode: ImportMode) =>
     invoke<ImportOutcome>("import_data", { fileKey, mode }),
+  fsList: (params: { pathKey?: string; typedPath?: string; includeHidden?: boolean }) =>
+    invoke<FsListing>("fs_list", {
+      pathKey: params.pathKey ?? null,
+      typedPath: params.typedPath ?? null,
+      includeHidden: params.includeHidden ?? false,
+    }),
+  fsLocations: () => invoke<FsLocation[]>("fs_locations"),
+  fsCreate: (parentKey: string, name: string, isDir: boolean) =>
+    invoke<FsEntry>("fs_create", { parentKey, name, isDir }),
+  fsRename: (key: string, newName: string) => invoke<FsEntry>("fs_rename", { key, newName }),
+  fsCopy: (sources: string[], destDirKey: string, overwrite = false) =>
+    invoke<FsEntry[]>("fs_copy", { sources, destDirKey, overwrite }),
+  fsMove: (sources: string[], destDirKey: string, overwrite = false) =>
+    invoke<FsEntry[]>("fs_move", { sources, destDirKey, overwrite }),
+  fsTrash: (keys: string[]) => invoke<void>("fs_trash", { keys }),
+  fsDelete: (keys: string[]) => invoke<void>("fs_delete", { keys }),
+  fsSearch: (dirKey: string, query: string, includeHidden = false) =>
+    invoke<FsHit[]>("fs_search", { dirKey, query, includeHidden }),
+  fsPreview: (key: string) => invoke<FsPreview>("fs_preview", { key }),
+  fsOpen: (key: string) => invoke<void>("fs_open", { key }),
+  fsReveal: (key: string) => invoke<void>("fs_reveal", { key }),
+  fsOpenTerminal: (key: string) => invoke<void>("fs_open_terminal", { key }),
+  fsWorkspaceFile: (key: string) => invoke<WorkspaceFile | null>("fs_workspace_file", { key }),
   terminalOpenLocal: (cols: number, rows: number, onOutput: Channel<TerminalMessage>) =>
     invoke<number>("terminal_open_local", { cols, rows, onOutput }),
   terminalOpenSsh: (opts: SshOptions, cols: number, rows: number, onOutput: Channel<TerminalMessage>) =>
