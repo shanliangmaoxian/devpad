@@ -132,7 +132,7 @@ cargo clippy --workspace
 # 1. 升级版本号（patch / minor / major，或直接指定 x.y.z）
 node scripts/bump-version.mjs minor
 
-# 2. 在 CHANGELOG.md 顶部补充本次变更，然后提交
+# 2. 把 CHANGELOG.md 中 [Unreleased] 的内容移到新版本标题下并写上日期，然后提交
 git add -A && git commit -m "chore(release): v0.2.0"
 
 # 3. 打标签并推送，触发 release workflow
